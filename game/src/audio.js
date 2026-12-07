@@ -1,137 +1,127 @@
-// Kestrel Derby — synthesized stadium sound: boot on ball, referee
-// whistle, woodwork, and a crowd that swells when a goal goes in.
-// No audio assets; everything is WebAudio oscillators and noise.
+// audio.js — a synthesized stadium: a crowd bed that swells with the play, the
+// referee's whistle, boot on ball, the ping of the post and the roar when the
+// net ripples. No audio files — every sound is built from oscillators and noise.
 
-export function createStadiumAudio() {
-  let ctx = null;
-  let master = null;
+export function createAudioEngine() {
+  let context = null;
+  let masterGain = null;
   let crowdGain = null;
   let muted = false;
+  let started = false;
 
-  function ensure() {
-    if (ctx) return true;
+  function ensureContext() {
+    if (context) return true;
     try {
-      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtor) return false;
+      context = new AudioCtor();
+      masterGain = context.createGain();
+      masterGain.gain.value = 0.5;
+      masterGain.connect(context.destination);
+      startCrowdBed();
+      started = true;
+      return true;
     } catch {
       return false;
     }
-    master = ctx.createGain();
-    master.gain.value = muted ? 0 : 0.5;
-    master.connect(ctx.destination);
-    startCrowdBed();
-    return true;
   }
 
   function noiseBuffer(seconds) {
-    const buffer = ctx.createBuffer(1, Math.floor(ctx.sampleRate * seconds), ctx.sampleRate);
+    const buffer = context.createBuffer(1, context.sampleRate * seconds, context.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
     return buffer;
   }
 
   function startCrowdBed() {
-    const source = ctx.createBufferSource();
+    const source = context.createBufferSource();
     source.buffer = noiseBuffer(3);
     source.loop = true;
-    const filter = ctx.createBiquadFilter();
+    const filter = context.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.value = 520;
+    filter.frequency.value = 900;
     filter.Q.value = 0.6;
-    crowdGain = ctx.createGain();
-    crowdGain.gain.value = 0.015;
-    source.connect(filter).connect(crowdGain).connect(master);
+    crowdGain = context.createGain();
+    crowdGain.gain.value = 0.05;
+    source.connect(filter);
+    filter.connect(crowdGain);
+    crowdGain.connect(masterGain);
     source.start();
   }
 
-  function thump(freq, seconds, gainValue) {
-    if (!ensure()) return;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(40, freq * 0.4), ctx.currentTime + seconds);
-    gain.gain.setValueAtTime(gainValue, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + seconds);
-    osc.connect(gain).connect(master);
-    osc.start();
-    osc.stop(ctx.currentTime + seconds);
+  function tone(frequency, seconds, type, volume, slideTo) {
+    if (!ensureContext() || muted) return;
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = type || 'sine';
+    oscillator.frequency.value = frequency;
+    if (slideTo) oscillator.frequency.exponentialRampToValueAtTime(slideTo, context.currentTime + seconds);
+    gain.gain.setValueAtTime(volume, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + seconds);
+    oscillator.connect(gain);
+    gain.connect(masterGain);
+    oscillator.start();
+    oscillator.stop(context.currentTime + seconds);
   }
 
-  function whistleBlast(seconds) {
-    if (!ensure()) return;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'square';
-    osc.frequency.value = 2350;
-    const wobble = ctx.createOscillator();
-    const wobbleGain = ctx.createGain();
-    wobble.frequency.value = 38;
-    wobbleGain.gain.value = 260;
-    wobble.connect(wobbleGain).connect(osc.frequency);
-    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.06, ctx.currentTime + 0.02);
-    gain.gain.setValueAtTime(0.06, ctx.currentTime + seconds - 0.03);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + seconds);
-    osc.connect(gain).connect(master);
-    osc.start();
-    wobble.start();
-    osc.stop(ctx.currentTime + seconds);
-    wobble.stop(ctx.currentTime + seconds);
-  }
-
-  function crowdRoar(seconds, peak) {
-    if (!ensure() || !crowdGain) return;
-    const now = ctx.currentTime;
-    crowdGain.gain.cancelScheduledValues(now);
-    crowdGain.gain.setValueAtTime(crowdGain.gain.value, now);
-    crowdGain.gain.exponentialRampToValueAtTime(peak, now + 0.25);
-    crowdGain.gain.exponentialRampToValueAtTime(0.02, now + seconds);
+  function noiseBurst(seconds, volume, filterFrequency) {
+    if (!ensureContext() || muted) return;
+    const source = context.createBufferSource();
+    source.buffer = noiseBuffer(seconds);
+    const filter = context.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = filterFrequency || 1200;
+    const gain = context.createGain();
+    gain.gain.setValueAtTime(volume, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + seconds);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGain);
+    source.start();
   }
 
   return {
     unlock() {
-      if (ensure() && ctx.state === 'suspended') ctx.resume();
+      if (ensureContext() && context.state === 'suspended') context.resume();
     },
-    toggleMute() {
-      muted = !muted;
-      if (master) master.gain.value = muted ? 0 : 0.5;
+    setMuted(value) {
+      muted = value;
+      if (masterGain) masterGain.gain.value = muted ? 0 : 0.5;
+    },
+    isMuted() {
       return muted;
     },
-    setCrowdLevel(level) {
-      if (!ctx || !crowdGain) return;
-      const target = 0.012 + level * 0.05;
-      crowdGain.gain.setTargetAtTime(target, ctx.currentTime, 0.4);
+    setCrowdExcitement(level) {
+      if (!started || !crowdGain) return;
+      crowdGain.gain.value = 0.04 + level * 0.16;
     },
-    kick(hard) {
-      thump(hard ? 150 : 110, hard ? 0.16 : 0.1, hard ? 0.5 : 0.28);
+    whistle(long) {
+      tone(2300, long ? 0.7 : 0.25, 'square', 0.06, 2100);
+      tone(2350, long ? 0.7 : 0.25, 'square', 0.04, 2150);
     },
-    tackle() {
-      thump(90, 0.12, 0.3);
+    kick(power) {
+      noiseBurst(0.08, 0.12 + power * 0.1, 700);
+      tone(90, 0.1, 'sine', 0.14, 55);
     },
-    post() {
-      if (!ensure()) return;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.value = 1180;
-      gain.gain.setValueAtTime(0.16, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5);
-      osc.connect(gain).connect(master);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.5);
-      crowdRoar(1.4, 0.09);
+    postPing() {
+      tone(1560, 0.5, 'sine', 0.1, 1480);
+      tone(2340, 0.3, 'sine', 0.05, 2200);
     },
-    whistle(short) {
-      whistleBlast(short ? 0.22 : 0.55);
+    goalRoar() {
+      noiseBurst(1.6, 0.3, 1600);
+      tone(392, 0.5, 'triangle', 0.08);
+      tone(523, 0.6, 'triangle', 0.08);
+      tone(659, 0.8, 'triangle', 0.09);
     },
-    goal() {
-      crowdRoar(3.2, 0.22);
-      thump(196, 0.4, 0.3);
-      setTimeout(() => thump(262, 0.4, 0.3), 140);
-      setTimeout(() => thump(392, 0.6, 0.34), 280);
+    saveGasp() {
+      noiseBurst(0.5, 0.18, 1000);
+      tone(330, 0.3, 'sine', 0.05, 262);
     },
-    save() {
-      crowdRoar(1.1, 0.08);
+    tackleThud() {
+      noiseBurst(0.12, 0.14, 500);
+    },
+    uiClick() {
+      tone(660, 0.06, 'sine', 0.05);
     },
   };
 }

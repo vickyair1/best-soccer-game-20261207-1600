@@ -1,128 +1,143 @@
-// Kestrel Derby — ball physics: rolling and rising shots, posts, the
-// crossbar, trapping a pass and striking the ball cleanly.
+// ball.js — ball flight and rolling physics: ground friction, height with
+// gravity and bounce, curl from spin, and post/bar collision geometry.
 
-import { PITCH, TUNING } from './config.js';
-import { clamp, dist } from './rng.js';
+import { PITCH, HALF_LENGTH, HALF_WIDTH, clamp } from './pitch.js';
+
+export const BALL_RADIUS = 0.22;
+const GROUND_FRICTION = 0.62;
+const AIR_DRAG = 0.12;
+const GRAVITY = 9.81;
+const BOUNCE_KEEP = 0.55;
 
 export function createBall() {
   return {
-    x: (PITCH.left + PITCH.right) / 2,
-    y: (PITCH.top + PITCH.bottom) / 2,
-    z: 0, // height above the grass; a struck shot rises, then falls
-    vx: 0,
-    vy: 0,
-    vz: 0,
-    owner: null, // the player dribbling it, or null while it travels
-    lastTouch: null, // club index of the last player to touch it
+    x: 0, y: 0, z: 0,
+    vx: 0, vy: 0, vz: 0,
     spin: 0,
+    ownerId: null,
+    lastTouchTeam: null,
+    lastTouchPlayerId: null,
+    trail: [],
+    dead: false,
   };
 }
 
 export function ballSpeed(ball) {
-  return Math.hypot(ball.vx, ball.vy);
+  return Math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy);
 }
 
-export function goalMouthAt(side) {
-  const cy = (PITCH.top + PITCH.bottom) / 2;
-  return {
-    x: side < 0 ? PITCH.left : PITCH.right,
-    top: cy - PITCH.goalMouth / 2,
-    bottom: cy + PITCH.goalMouth / 2,
-    centreY: cy,
-  };
-}
-
-// Strike the ball toward a point. lift > 0 sends it rising; a shot
-// struck with lift can clear the bar, which the goal check honours.
-export function strikeBall(ball, from, tx, ty, speed, lift) {
-  const d = Math.max(1, dist(from.x, from.y, tx, ty));
-  ball.vx = ((tx - from.x) / d) * speed;
-  ball.vy = ((ty - from.y) / d) * speed;
+export function strikeBall(ball, angle, power, lift, curl) {
+  ball.vx = Math.cos(angle) * power;
+  ball.vy = Math.sin(angle) * power;
   ball.vz = lift;
-  ball.z = Math.max(ball.z, lift > 0 ? 1 : 0);
-  ball.owner = null;
-  ball.lastTouch = from.club;
-  ball.x = from.x + Math.cos(from.facing) * 10;
-  ball.y = from.y + Math.sin(from.facing) * 10;
-  from.kickCooldown = 0.32;
+  ball.spin = curl || 0;
+  ball.ownerId = null;
+  ball.dead = false;
 }
 
-// Advance a free ball. Returns an event string when something the match
-// must rule on happens: 'goal-left', 'goal-right', 'post', 'out-side',
-// 'out-left', 'out-right', or null while play simply continues.
-export function stepFreeBall(ball, dt) {
-  const prevX = ball.x;
-  ball.x += ball.vx * dt;
-  ball.y += ball.vy * dt;
+export function passBallToward(ball, target, pace, lift) {
+  const dx = target.x - ball.x;
+  const dy = target.y - ball.y;
+  const dist = Math.max(0.5, Math.sqrt(dx * dx + dy * dy));
+  const travelTime = clamp(dist / pace, 0.15, 2.2);
+  const neededSpeed = dist / travelTime + GROUND_FRICTION * travelTime * 0.5;
+  strikeBall(ball, Math.atan2(dy, dx), neededSpeed, lift || 0, 0);
+  return travelTime;
+}
+
+export function stepBall(ball, dt) {
+  if (ball.dead) return;
   if (ball.z > 0 || ball.vz > 0) {
+    ball.vz -= GRAVITY * dt;
     ball.z += ball.vz * dt;
-    ball.vz -= TUNING.gravity * dt;
+    const drag = Math.max(0, 1 - AIR_DRAG * dt);
+    ball.vx *= drag;
+    ball.vy *= drag;
     if (ball.z <= 0) {
       ball.z = 0;
-      ball.vz = ball.vz < -160 ? -ball.vz * 0.34 : 0; // a small bounce
-    }
-  }
-  const friction = ball.z > 2 ? TUNING.ballAirFriction : TUNING.ballFriction;
-  const keep = Math.pow(friction, dt);
-  ball.vx *= keep;
-  ball.vy *= keep;
-  ball.spin += ballSpeed(ball) * dt * 0.05;
-
-  // Posts: two small circles at each mouth. A ball clipping one pings off.
-  for (const side of [-1, 1]) {
-    const mouth = goalMouthAt(side);
-    for (const py of [mouth.top, mouth.bottom]) {
-      if (dist(ball.x, ball.y, mouth.x, py) < 9 && ball.z < PITCH.barHeight + 6) {
-        ball.vx = -ball.vx * 0.55;
-        ball.x = mouth.x + (side < 0 ? 10 : -10);
-        return 'post';
+      if (Math.abs(ball.vz) > 1.2) {
+        ball.vz = -ball.vz * BOUNCE_KEEP;
+        ball.vx *= 0.82;
+        ball.vy *= 0.82;
+      } else {
+        ball.vz = 0;
       }
     }
-    // Goal: the whole ball past the line, inside the mouth, under the bar.
-    const crossed = side < 0 ? prevX > PITCH.left && ball.x <= PITCH.left : prevX < PITCH.right && ball.x >= PITCH.right;
-    if (crossed && ball.y > mouth.top + 4 && ball.y < mouth.bottom - 4) {
-      if (ball.z < PITCH.barHeight) {
-        ball.x = mouth.x + (side < 0 ? -PITCH.goalDepth + 8 : PITCH.goalDepth - 8);
-        ball.vx *= 0.18;
-        ball.vy *= 0.18;
-        ball.z = 0;
-        return side < 0 ? 'goal-left' : 'goal-right';
+  } else {
+    const speed = ballSpeed(ball);
+    if (speed > 0) {
+      const slowed = Math.max(0, speed - GROUND_FRICTION * 9.81 * 0.16 * dt * 6);
+      const scale = slowed / speed;
+      ball.vx *= scale;
+      ball.vy *= scale;
+      if (slowed < 0.08) {
+        ball.vx = 0;
+        ball.vy = 0;
       }
-      // Over the bar: it flies on and the goal-line ruling below applies.
-    }
-    // The net box catches a ball that is already in; side netting stops it.
-    const inNetX = side < 0 ? ball.x < PITCH.left && ball.x > PITCH.left - PITCH.goalDepth : ball.x > PITCH.right && ball.x < PITCH.right + PITCH.goalDepth;
-    if (inNetX && (ball.y <= mouth.top + 4 || ball.y >= mouth.bottom - 4) && ball.z < PITCH.barHeight) {
-      ball.vx *= 0.3;
-      ball.y = clamp(ball.y, mouth.top + 6, mouth.bottom - 6);
     }
   }
+  if (ball.spin !== 0) {
+    const speed = ballSpeed(ball);
+    if (speed > 1) {
+      const curlAccel = ball.spin * 2.4;
+      ball.vx += (-ball.vy / speed) * curlAccel * dt;
+      ball.vy += (ball.vx / speed) * curlAccel * dt;
+      ball.spin *= Math.max(0, 1 - dt * 0.7);
+    }
+  }
+  ball.x += ball.vx * dt;
+  ball.y += ball.vy * dt;
+  ball.trail.push({ x: ball.x, y: ball.y, z: ball.z });
+  if (ball.trail.length > 14) ball.trail.shift();
+}
 
-  if (ball.y < PITCH.top - 4 || ball.y > PITCH.bottom + 4) return 'out-side';
-  if (ball.x < PITCH.left - 6) return 'out-left';
-  if (ball.x > PITCH.right + 6) return 'out-right';
+export function checkPostCollision(ball, previousX) {
+  for (const sideSign of [-1, 1]) {
+    const goalX = sideSign * HALF_LENGTH;
+    const crossedPlane = (previousX - goalX) * (ball.x - goalX) <= 0 && previousX !== ball.x;
+    if (!crossedPlane) continue;
+    const travel = Math.abs(ball.x - previousX);
+    const fraction = travel > 0 ? Math.abs(goalX - previousX) / travel : 0;
+    const yAtPlane = ball.y - ball.vy * 0;
+    const zAtPlane = ball.z;
+    const nearPostY = Math.abs(Math.abs(yAtPlane) - PITCH.goalWidth / 2) < BALL_RADIUS + 0.06;
+    const underBar = zAtPlane < PITCH.barHeight;
+    const hitsBar = Math.abs(yAtPlane) <= PITCH.goalWidth / 2 && Math.abs(zAtPlane - PITCH.barHeight) < BALL_RADIUS + 0.06;
+    if ((nearPostY && underBar) || hitsBar) {
+      return { sideSign, kind: hitsBar ? 'bar' : 'post', fraction };
+    }
+  }
   return null;
 }
 
-// While a player dribbles, the ball sits a stride ahead of their boots;
-// sprinting knocks it further ahead, which is when a tackler can pounce.
-export function glueBallToOwner(ball, owner) {
-  const knock = owner.sprinting ? TUNING.dribbleOffset + 12 : TUNING.dribbleOffset;
-  ball.x = owner.x + Math.cos(owner.facing) * knock;
-  ball.y = owner.y + Math.sin(owner.facing) * knock;
-  ball.z = 0;
-  ball.vx = owner.vx;
-  ball.vy = owner.vy;
+export function deflectOffPost(ball, sideSign) {
+  ball.x = sideSign * HALF_LENGTH - sideSign * (BALL_RADIUS + 0.05);
+  ball.vx = -ball.vx * 0.62;
+  ball.vy = ball.vy * 0.7 + (ball.y > 0 ? 1.4 : -1.4);
+  ball.vz = Math.max(ball.vz, 0.6);
+  ball.spin = 0;
 }
 
-// Can this player trap the travelling ball? A fast, high ball is harder
-// to kill; a keeper may claim a slower one with both hands.
-export function canTrap(ball, player, keeperReach) {
-  const d = dist(player.x, player.y, ball.x, ball.y);
-  const reach = player.role === 'GK' ? TUNING.trapRadius * 1.5 * keeperReach : TUNING.trapRadius;
-  if (d > reach) return false;
-  if (ball.z > 26) return false;
-  const speed = ballSpeed(ball);
-  if (player.role === 'GK') return speed < 640;
-  return speed < 470;
+export function ballCrossedGoalLine(ball) {
+  if (Math.abs(ball.x) <= HALF_LENGTH) return null;
+  const sideSign = Math.sign(ball.x);
+  const insideMouth = Math.abs(ball.y) <= PITCH.goalWidth / 2 - 0.05 && ball.z < PITCH.barHeight;
+  return { sideSign, goal: insideMouth };
+}
+
+export function ballOutOfPlay(ball) {
+  if (Math.abs(ball.y) > HALF_WIDTH) return 'throw-in';
+  const crossed = ballCrossedGoalLine(ball);
+  if (crossed) return crossed.goal ? 'goal' : 'behind-goal';
+  return null;
+}
+
+export function settleBallInNet(ball, sideSign) {
+  ball.x = sideSign * (HALF_LENGTH + PITCH.goalDepth * 0.55);
+  ball.vx = 0;
+  ball.vy = 0;
+  ball.vz = 0;
+  ball.z = 0;
+  ball.spin = 0;
+  ball.dead = true;
 }
