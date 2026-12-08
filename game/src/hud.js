@@ -22,35 +22,35 @@ function panel(ctx, x, y, w, h, radius) {
 
 export function drawScoreboard(ctx, match) {
   const [home, away] = match.teams;
-  panel(ctx, 18, 74, 300, 54, 8);
+  panel(ctx, 16, 10, 340, 62, 9);
   ctx.textAlign = 'left';
   ctx.fillStyle = home.club.kit.shirt;
   ctx.beginPath();
-  ctx.roundRect(26, 82, 52, 24, 5);
+  ctx.roundRect(24, 18, 58, 28, 5);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 15px system-ui, sans-serif';
-  ctx.fillText(home.club.short, 34, 99);
-  ctx.font = 'bold 21px system-ui, sans-serif';
-  ctx.fillText(`${home.score} – ${away.score}`, 86, 100);
+  ctx.fillText(home.club.short, 33, 38);
+  ctx.font = 'bold 26px system-ui, sans-serif';
+  ctx.fillText(`${home.score} – ${away.score}`, 92, 41);
   ctx.fillStyle = away.club.kit.shirt;
   ctx.beginPath();
-  ctx.roundRect(152, 82, 52, 24, 5);
+  ctx.roundRect(166, 18, 58, 28, 5);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 15px system-ui, sans-serif';
-  ctx.fillText(away.club.short, 160, 99);
+  ctx.fillText(away.club.short, 175, 38);
   ctx.fillStyle = '#ffd23f';
-  ctx.font = 'bold 20px system-ui, sans-serif';
-  ctx.fillText(clockLabel(match), 216, 100);
+  ctx.font = 'bold 24px system-ui, sans-serif';
+  ctx.fillText(clockLabel(match), 238, 41);
   ctx.fillStyle = '#bcd6ff';
   ctx.font = 'bold 10.5px system-ui, sans-serif';
   const halfText = match.phase === 'fulltime' ? 'FULL-TIME' : match.extraTime ? 'EXTRA TIME' : match.half === 1 ? '1ST HALF' : '2ND HALF';
-  ctx.fillText(halfText, 28, 120);
+  ctx.fillText(halfText, 26, 64);
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(`xG ${home.stats.xg.toFixed(2)} – ${away.stats.xg.toFixed(2)}`, 120, 120);
+  ctx.fillText(`xG ${home.stats.xg.toFixed(2)} – ${away.stats.xg.toFixed(2)}`, 128, 64);
   ctx.fillStyle = '#bcd6ff';
-  ctx.fillText(match.cupMatch ? 'LANTERN CUP' : 'EMBERFALL DERBY', 216, 120);
+  ctx.fillText(match.cupMatch ? 'LANTERN CUP FINAL' : 'EMBERFALL DERBY', 238, 64);
 }
 
 export function drawMomentumBar(ctx, match) {
@@ -140,7 +140,7 @@ export function drawBanner(ctx, title, subtitle, colour) {
   const w = 560;
   const h = 104;
   const x = VIEW.width / 2 - w / 2;
-  const y = VIEW.height / 2 - h / 2 - 30;
+  const y = 148;
   ctx.fillStyle = colour || 'rgba(8,14,34,0.94)';
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, 14);
@@ -158,12 +158,12 @@ export function drawBanner(ctx, title, subtitle, colour) {
 }
 
 export function drawControlsHint(ctx, lines) {
-  panel(ctx, VIEW.width - 316, 74, 298, 74, 8);
+  panel(ctx, VIEW.width - 316, 10, 298, 62, 8);
   ctx.textAlign = 'left';
   ctx.font = '10.5px system-ui, sans-serif';
   ctx.fillStyle = '#e8efff';
   lines.slice(0, 4).forEach((line, index) => {
-    ctx.fillText(line, VIEW.width - 304, 94 + index * 15);
+    ctx.fillText(line, VIEW.width - 304, 30 + index * 14);
   });
 }
 
@@ -383,4 +383,53 @@ export function drawCupTrophyScreen(ctx, cup, clubName) {
     ctx.fillText(`${line.round}: ${line.text}`, cx, 392 + index * 26);
   });
   ctx.fillText('Enter — back to the main menu', cx, 500);
+}
+
+export function drawShootoutBug(ctx, match) {
+  const shootout = match.penaltyShootout;
+  if (!shootout) return;
+  const w = 430;
+  const x = VIEW.width / 2 - w / 2;
+  panel(ctx, x, 84, w, 58, 10);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 13px system-ui, sans-serif';
+  ctx.fillStyle = '#ffd23f';
+  ctx.fillText('PENALTY SHOOTOUT — LANTERN CUP FINAL', VIEW.width / 2, 104);
+  match.teams.forEach((team, teamIndex) => {
+    const rowY = 122 + teamIndex * 0;
+    void rowY;
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 14px system-ui, sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(team.club.short, x + 22 + teamIndex * 215, 130);
+    const kicks = shootout.kicks[teamIndex];
+    for (let i = 0; i < 5; i++) {
+      const cx = x + 74 + teamIndex * 215 + i * 24;
+      ctx.beginPath();
+      ctx.arc(cx, 125, 8, 0, Math.PI * 2);
+      if (i < kicks.length) {
+        ctx.fillStyle = kicks[i] ? '#39d353' : '#ff4d4d';
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 10px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(kicks[i] ? '✓' : '✕', cx, 129);
+      } else {
+        ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+    }
+  });
+}
+
+export function drawLiveBug(ctx) {
+  ctx.fillStyle = '#d90429';
+  ctx.beginPath();
+  ctx.roundRect(VIEW.width - 118, 84, 76, 24, 6);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 13px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('● LIVE', VIEW.width - 80, 101);
 }

@@ -3,9 +3,10 @@
 // road between ties, and the staged scenes used for the entry screenshots.
 
 import { createMatch, stepMatch, ballCarrier, playerById, makeSubstitution, DIFFICULTIES } from './match.js';
-import { drawStadium, pixelToWorld, worldToPixel, buildCrowd, buildGrassSpeckles, VIEW } from './render-pitch.js';
-import { drawFootballer, drawPlayerShadow, drawBall, drawParticles, drawAimGuide, drawFreeKickArc } from './render-players.js';
-import { drawScoreboard, drawMomentumBar, drawCommentaryTicker, drawPlayerCard, drawShotPower, drawBanner, drawControlsHint, drawTacticsPanel, drawFullTimePanel, drawTitleScreen, drawCupTrophyScreen } from './hud.js';
+import { drawStadium, drawNearBoards, pixelToWorld, worldToPixel, buildCrowd, buildGrassSpeckles, VIEW } from './render-pitch.js';
+import { setCameraMode, followBall, snapCameraTo } from './camera.js';
+import { drawFootballer, drawPlayerShadow, drawBall, drawParticles, drawAimGuide, drawFreeKickArc, drawPenaltyAim } from './render-players.js';
+import { drawScoreboard, drawMomentumBar, drawCommentaryTicker, drawPlayerCard, drawShotPower, drawBanner, drawControlsHint, drawTacticsPanel, drawFullTimePanel, drawTitleScreen, drawCupTrophyScreen, drawShootoutBug, drawLiveBug } from './hud.js';
 import { createInput, CONTROL_LINES } from './input.js';
 import { createAudioEngine } from './audio.js';
 import { createParticleField, burstConfetti, kickUpGrass, rippleNet, startCrowdWave, stepParticles } from './particles.js';
@@ -92,6 +93,8 @@ function startMatch() {
   paused = false;
   cupResultRecorded = false;
   screen = 'match';
+  setCameraMode('close');
+  snapCameraTo(0);
   audio.unlock();
   audio.whistle(false);
 }
@@ -218,6 +221,7 @@ function processMatchEvents() {
 }
 
 function renderMatch() {
+  if (match) followBall(match.ball.x, 1 / 60);
   ctx.save();
   if (shake > 0.2) {
     ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
@@ -240,6 +244,7 @@ function renderMatch() {
     .sort((a, b) => a.y - b.y);
   for (const player of players) drawPlayerShadow(ctx, player);
   drawBall(ctx, match.ball);
+  drawNearBoards(ctx, elapsed);
   const carrier = ballCarrier(match);
   for (const player of players) {
     const kit = match.teams[player.teamIndex].club.kit;
@@ -247,7 +252,7 @@ function renderMatch() {
     let label = null;
     if (player.hasBall) label = `${player.name.split(' ').pop()} · ${player.slotRole}`;
     else if (controlled) label = player.name.split(' ').pop();
-    drawFootballer(ctx, player, kit, { controlled, label });
+    drawFootballer(ctx, player, kit, { controlled, label, kneel: match.phase === 'goal-celebration' && match.lastEvent && player.id === match.lastEvent.playerId });
   }
   drawParticles(ctx, field);
   const humanCarrier = carrier && carrier.teamIndex === match.humanTeamIndex;
@@ -260,7 +265,8 @@ function renderMatch() {
   }
   ctx.restore();
   drawScoreboard(ctx, match);
-  drawControlsHint(ctx, CONTROL_LINES);
+  drawLiveBug(ctx);
+  if (!shotScene) drawControlsHint(ctx, CONTROL_LINES);
   drawMomentumBar(ctx, match);
   drawCommentaryTicker(ctx, commentaryLine);
   const controlled = playerById(match, match.controlledPlayerId);
@@ -277,8 +283,8 @@ function renderMatch() {
     drawBanner(ctx, 'HALF-TIME', `${match.teams[0].club.short} ${match.teams[0].score} – ${match.teams[1].score} ${match.teams[1].club.short}`);
   }
   if (match.phase === 'penalties') {
-    const kicks = match.penaltyShootout.kicks;
-    drawBanner(ctx, 'PENALTIES', `${match.teams[0].club.short} ${kicks[0].filter(Boolean).length} – ${kicks[1].filter(Boolean).length} ${match.teams[1].club.short}`);
+    drawShootoutBug(ctx, match);
+    if (match.shootoutAim) drawPenaltyAim(ctx, match.ball, match.shootoutAim);
   }
   if (tacticsOpen) drawTacticsPanel(ctx, match, match.humanTeamIndex);
   if (paused && match.phase !== 'fulltime') drawBanner(ctx, 'PAUSED', 'P to resume · T tactics · M mute');
@@ -362,6 +368,7 @@ function stageShotScene(name) {
   const home = m.teams[0];
   const away = m.teams[1];
   if (name === 'cover') {
+    setCameraMode('wide', 3);
     m.clock = 77.6;
     m.half = 2;
     home.score = 2;
@@ -395,10 +402,19 @@ function stageShotScene(name) {
     keeper.diveTimer = 0.5;
     keeper.diveDirection = -1;
     const winger = home.players.find((p) => p.slotRole === 'RW');
-    winger.x = 30;
-    winger.y = -13;
-    winger.vx = 5.5;
+    winger.x = 24;
+    winger.y = 24;
+    winger.vx = 6.5;
+    winger.vy = -1.5;
+    winger.facing = -0.2;
     winger.runPhase = 4;
+    const nearFullback = away.players.find((p) => p.slotRole === 'RB' || p.slotRole === 'LB');
+    if (nearFullback) {
+      nearFullback.x = 29;
+      nearFullback.y = 19;
+      nearFullback.vx = 5;
+      nearFullback.runPhase = 1.6;
+    }
     const farWinger = home.players.find((p) => p.slotRole === 'LW');
     farWinger.x = 40;
     farWinger.y = 10.5;
@@ -429,6 +445,7 @@ function stageShotScene(name) {
     commentaryLine = 'Bellandi is through — he lets fly for Emberfall United!';
   }
   if (name === 'goal') {
+    setCameraMode('close', 30);
     m.clock = 78.1;
     m.half = 2;
     home.score = 3;
@@ -439,10 +456,15 @@ function stageShotScene(name) {
     m.phaseTimer = 3;
     const scorer = home.players.find((p) => p.slotRole === 'ST');
     scorer.goals = 2;
-    scorer.x = 42;
-    scorer.y = 2;
+    scorer.x = 33;
+    scorer.y = 23;
     scorer.celebrateTimer = 2.4;
     scorer.facing = Math.PI;
+    scorer.vx = -3;
+    const mateA = home.players.find((p) => p.slotRole === 'AM' || p.slotRole === 'CM');
+    if (mateA) { mateA.x = 27; mateA.y = 16; mateA.vx = 5; mateA.runPhase = 2.4; mateA.celebrateTimer = 2.2; }
+    const mateB = home.players.find((p) => p.slotRole === 'RW');
+    if (mateB) { mateB.x = 39; mateB.y = 19; mateB.vx = -4; mateB.runPhase = 5; mateB.celebrateTimer = 2.2; }
     m.ball.x = HALF_LENGTH + 1.3;
     m.ball.y = -1.2;
     m.ball.z = 0;
@@ -463,7 +485,7 @@ function stageShotScene(name) {
     field.netRipple.age = 0.12;
     startCrowdWave(field, worldToPixel(48, 0).x);
     field.crowdWave.age = 0.4;
-    burstConfetti(field, 44, 0, [...home.club.crowdColours, '#ffffff'], m.rng, 80);
+    burstConfetti(field, 34, 20, [...home.club.crowdColours, '#ffffff'], m.rng, 110);
     for (const particle of field.particles) particle.age = 0.35;
     m.lastEvent = { type: 'goal', teamIndex: 0, playerId: scorer.id, scorerName: scorer.name, scoreLine: '3-1' };
     m.crowdExcitement = 1;
@@ -471,6 +493,7 @@ function stageShotScene(name) {
     commentaryLine = 'GOAL! Marco Bellandi scores for Emberfall United! It is 3–1 now.';
   }
   if (name === 'setpiece') {
+    setCameraMode('close', 34);
     m.clock = 63.4;
     m.half = 2;
     home.score = 1;
@@ -507,7 +530,64 @@ function stageShotScene(name) {
     m.crowdExcitement = 0.55;
     commentaryLine = 'Free kick to Emberfall United in a dangerous area.';
   }
+  if (name === 'penalty') {
+    setCameraMode('penalty', 40);
+    m.clock = 120;
+    m.half = 2;
+    m.extraTime = true;
+    home.score = 2;
+    away.score = 2;
+    home.stats.xg = 2.44;
+    away.stats.xg = 2.31;
+    m.phase = 'penalties';
+    m.penaltyShootout = { kicks: [[true, true, false, true], [true, false, true, true]], turn: 0, kickIndex: 4, timer: 2, suddenDeath: false };
+    const spotX = HALF_LENGTH - 11;
+    m.ball.x = spotX;
+    m.ball.y = 0;
+    m.ball.z = 0;
+    m.ball.ownerId = null;
+    m.ball.dead = false;
+    m.shootoutAim = { x: HALF_LENGTH, y: -2.7 };
+    const taker = home.players.find((p) => p.slotRole === 'ST');
+    taker.x = spotX - 3.6;
+    taker.y = 9;
+    taker.facing = -0.35;
+    taker.vx = 2.5;
+    taker.runPhase = 1.1;
+    taker.goals = 1;
+    const keeper = away.players.find((p) => p.isGoalkeeper);
+    keeper.x = HALF_LENGTH - 0.4;
+    keeper.y = 0.3;
+    keeper.facing = Math.PI;
+    keeper.diveTimer = 0;
+    const refereeSpot = away.players.find((p) => p.slotRole === 'CB');
+    if (refereeSpot) { refereeSpot.x = 30; refereeSpot.y = -14; refereeSpot.facing = 0; }
+    home.players.forEach((player, index) => {
+      if (player.id === taker.id || player.isGoalkeeper) return;
+      player.x = 13 + (index % 5) * 1.5;
+      player.y = -6 + Math.floor(index / 5) * 5;
+      player.facing = 0;
+      player.vx = 0;
+      player.vy = 0;
+    });
+    away.players.forEach((player, index) => {
+      if (player.isGoalkeeper || player.id === (refereeSpot && refereeSpot.id)) return;
+      player.x = 8 + (index % 5) * 1.5;
+      player.y = 10 - Math.floor(index / 5) * 5;
+      player.facing = 0;
+      player.vx = 0;
+      player.vy = 0;
+    });
+    const homeKeeper = home.players.find((p) => p.isGoalkeeper);
+    homeKeeper.x = -HALF_LENGTH + 0.4;
+    homeKeeper.y = 0;
+    m.controlledPlayerId = taker.id;
+    m.crowdExcitement = 0.95;
+    m.momentum = 0.15;
+    commentaryLine = 'Bellandi steps up — the fifth kick wins the Lantern Cup!';
+  }
   if (name === 'fulltime') {
+    setCameraMode('wide', 0);
     m.clock = 90;
     m.half = 2;
     home.score = 3;
@@ -530,6 +610,7 @@ function stageShotScene(name) {
     commentaryLine = 'Full-time: Emberfall United win it 3–1!';
   }
   elapsed = 12.5;
+  snapCameraTo(m.ball.x);
   renderMatch();
 }
 
